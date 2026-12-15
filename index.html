@@ -1609,7 +1609,7 @@ tbody tr:hover td{background:var(--bg)}
         </div>
         <div class="form-group">
           <label>Finalidade (Coluna F) *</label>
-          <select id="dia30-finalidade">
+          <select id="dia30-finalidade" onchange="aplicarFinalidadeDia30()">
             <option value="">Selecione...</option>
             <option value="1" selected>1 — Pagamento de Salário</option>
             <option value="2">2 — Férias</option>
@@ -3142,6 +3142,11 @@ function normalizarData(v){
   return '';
 }
 function hoje(){ return new Date().toISOString().slice(0,10); }
+// Data do vale sempre como 'AAAA-MM-DD'. A planilha devolve datas como
+// '2026-12-15T03:00:00.000Z', e comparar esse texto com '2026-12-15' deixava
+// de fora todo vale lançado no último dia do período (ex.: dia 15).
+function dataVale(v){ return normalizarData(v&&v.data)||String((v&&v.data)||'').slice(0,10); }
+function normalizarVales(){ (DB.vales||[]).forEach(function(v){ var d=dataVale(v); if(d)v.data=d; }); }
 function fmtData(s){ if(!s)return'—'; const nd=normalizarData(s); if(!nd)return'—'; const[y,m,d]=nd.split('-'); return`${d}/${m}/${y}`; }
 function diasEntre(d1,d2){ return Math.round((new Date(normalizarData(d2)||d2)-new Date(normalizarData(d1)||d1))/86400000); }
 function addDias(d,n){ const dt=new Date(normalizarData(d)||d); dt.setDate(dt.getDate()+n); return dt.toISOString().slice(0,10); }
@@ -4955,7 +4960,7 @@ async function sincronizar(){
         });
       }
       if(d.result.pagamentos_pix && Array.isArray(d.result.pagamentos_pix))DB.pagamentos_pix=d.result.pagamentos_pix;
-      if(d.result.vales && Array.isArray(d.result.vales))DB.vales=d.result.vales;
+      if(d.result.vales && Array.isArray(d.result.vales)){DB.vales=d.result.vales;normalizarVales();}
       if(d.result.cal_eventos&&Array.isArray(d.result.cal_eventos)&&d.result.cal_eventos.length){
         DB.cal_eventos=d.result.cal_eventos;
         localStorage.setItem('cal_eventos',JSON.stringify(d.result.cal_eventos));
@@ -8400,7 +8405,7 @@ window.addEventListener('DOMContentLoaded',()=>{
           if(r.documentos&&Array.isArray(r.documentos))DB.documentos=r.documentos;
           if(r.talentos&&Array.isArray(r.talentos))DB.talentos=r.talentos;
           if(r.pagamentos_pix&&Array.isArray(r.pagamentos_pix))DB.pagamentos_pix=r.pagamentos_pix;
-          if(r.vales&&Array.isArray(r.vales))DB.vales=r.vales;
+          if(r.vales&&Array.isArray(r.vales)){DB.vales=r.vales;normalizarVales();}
           if(r.cal_eventos&&Array.isArray(r.cal_eventos)&&r.cal_eventos.length){
             DB.cal_eventos=r.cal_eventos;
             localStorage.setItem('cal_eventos',JSON.stringify(r.cal_eventos));
@@ -8461,7 +8466,7 @@ window.addEventListener('DOMContentLoaded',()=>{
 // ══════════════════════════════════════════════════════════
 
 // Inicializa DB de vales
-function initVales(){ if(!DB.vales)DB.vales=[]; }
+function initVales(){ if(!DB.vales)DB.vales=[]; normalizarVales(); }
 
 function renderPagePagamentos(){
   initVales();
@@ -8494,15 +8499,29 @@ function switchTabPag(tab){
 // ── Meses ────────────────────────────────────────────────
 function popularMesesVale(){
   const sel=document.getElementById('vale-filtro-mes');
+  if(!sel)return;
+  const atual=sel.value;
   const hoje=new Date();
-  let opts='';
-  for(let i=0;i<12;i++){
-    const d=new Date(hoje.getFullYear(),hoje.getMonth()-i,1);
+  const mesHoje=`${hoje.getFullYear()}-${String(hoje.getMonth()+1).padStart(2,'0')}`;
+  // De 12 meses atrás até 12 meses à frente — ou até o vale mais distante lançado
+  let ini=new Date(hoje.getFullYear(),hoje.getMonth()-12,1);
+  let fim=new Date(hoje.getFullYear(),hoje.getMonth()+12,1);
+  (DB.vales||[]).forEach(v=>{
+    const d=dataVale(v); if(!d)return;
+    const dt=new Date(+d.slice(0,4),+d.slice(5,7)-1,1);
+    if(dt>fim)fim=dt;
+    if(dt<ini)ini=dt;
+  });
+  let opts='<option value="">Todos os meses</option>';
+  for(let d=new Date(fim);d>=ini;d=new Date(d.getFullYear(),d.getMonth()-1,1)){
     const val=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
-    const label=d.toLocaleString('pt-BR',{month:'long',year:'numeric'});
-    opts+=`<option value="${val}"${i===0?' selected':''}>${label.charAt(0).toUpperCase()+label.slice(1)}</option>`;
+    const qtd=(DB.vales||[]).filter(v=>dataVale(v).startsWith(val)).length;
+    let label=d.toLocaleString('pt-BR',{month:'long',year:'numeric'});
+    label=label.charAt(0).toUpperCase()+label.slice(1)+(val===mesHoje?' (atual)':'')+(qtd?` · ${qtd}`:'');
+    opts+=`<option value="${val}">${label}</option>`;
   }
   sel.innerHTML=opts;
+  sel.value=(atual!==undefined&&[...sel.options].some(o=>o.value===atual))?atual:mesHoje;
 }
 
 function popularMesesItau(){
@@ -8548,7 +8567,7 @@ function atualizarSaldoVale(){
 
   // Soma vales do período 01-15 do mês atual
   const totalVales=(DB.vales||[]).filter(function(v){
-    return String(v.colaboradorId)===String(colabId)&&v.data>=ini&&v.data<=fim;
+    return String(v.colaboradorId)===String(colabId)&&dataVale(v)>=ini&&dataVale(v)<=fim;
   }).reduce(function(s,v){return s+parseSalarioVale(v.valor);},0);
 
   const saldo=Math.max(0,Math.round((limite-totalVales)*100)/100);
@@ -8640,9 +8659,26 @@ function salvarLoteVales(){
     if(!data||!valor||valor<=0){notify('Preencha data e valor em todas as linhas','error');return;}
     novos.push({id:gerarId(),colaboradorId:String(colabId),colaboradorNome:colab?.nome||'',empresa:colab?.empresa||'',data,lancamento,valor,obs,criadoEm:new Date().toISOString()});
   }
+  // Vale depois do dia 15: o Itaú 15 só desconta de 01 a 15 e o dia 30 usa o
+  // líquido do contracheque — então ele não seria descontado em lugar nenhum.
+  const aposDia15=novos.filter(v=>Number(v.data.slice(8,10))>15);
+  if(aposDia15.length){
+    const proxMes=d=>{const dt=new Date(+d.slice(0,4),+d.slice(5,7),1);return dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-01';};
+    const lista=aposDia15.map(v=>fmtData(v.data)+' → '+fmtData(proxMes(v.data))).join('\n');
+    const ok=confirm('Vale com data depois do dia 15 não é descontado: o Itaú 15 só pega de 01 a 15 e o dia 30 usa o contracheque.\n\n'
+      +'Mover para o dia 01 do mês seguinte, para descontar no dia 15 de lá?\n\n'+lista
+      +'\n\nOK = mover   ·   Cancelar = voltar e corrigir a data');
+    if(!ok)return;
+    aposDia15.forEach(v=>{
+      const orig=fmtData(v.data);
+      v.data=proxMes(v.data);
+      v.obs=(v.obs?v.obs+' · ':'')+'Vale de '+orig;
+    });
+  }
   DB.vales.push(...novos);
   salvarDB();
   sincronizarScript('salvar_vales',novos);
+  popularMesesVale();
   notify(`✅ ${novos.length} vale(s) salvo(s) com sucesso!`);
   // Mantém colaborador selecionado e atualiza o saldo após salvar
   const colabIdAtual=document.getElementById('vale-colab').value;
@@ -8660,8 +8696,8 @@ function renderVales(){
   const mes=document.getElementById('vale-filtro-mes')?.value||'';
   const lista=DB.vales.filter(v=>{
     if(!mes)return true;
-    return v.data&&v.data.startsWith(mes);
-  }).sort((a,b)=>b.data.localeCompare(a.data));
+    return v.data&&dataVale(v).startsWith(mes);
+  }).sort((a,b)=>dataVale(b).localeCompare(dataVale(a)));
 
   const el=document.getElementById('vale-lista');
   const rodape=document.getElementById('vale-total-rodape');
@@ -8674,7 +8710,7 @@ function renderVales(){
     <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);gap:8px">
       <div style="min-width:0">
         <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${v.colaboradorNome}</div>
-        <div style="font-size:11px;color:var(--text3)">${fmtData(v.data)}${v.obs?' · '+v.obs:''}</div>
+        <div style="font-size:11px;color:var(--text3)">${fmtData(v.data)}${v.obs?' · '+v.obs:''}${Number(dataVale(v).slice(8,10))>15?' <span style="background:#fef3c7;color:#92400e;border-radius:4px;padding:1px 5px;font-weight:700" title="Depois do dia 15: não entra no Itaú 15 nem no dia 30">⚠ fora do desconto</span>':''}</div>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
         <span style="font-size:13px;font-weight:700;color:var(--accent)">${fmtMoeda(v.valor)}</span>
@@ -8710,7 +8746,7 @@ function calcularAdiantamento15(colab, mesAno, salarioJaParsed){
   const totalVales=(DB.vales||[])
     .filter(v=>{
       if(String(v.colaboradorId)!==String(colab.id))return false;
-      const d=String(v.data||'').trim();
+      const d=dataVale(v);
       return d>=inicio&&d<=fim;
     })
     .reduce((s,v)=>s+parseSalarioVale(v.valor),0);
@@ -9152,7 +9188,7 @@ function gerarConferencia(){
 
   // Filtra vales do período e empresa
   var valesPeriodo=(DB.vales||[]).filter(function(v){
-    if(v.data<dataIni||v.data>dataFim)return false;
+    if(dataVale(v)<dataIni||dataVale(v)>dataFim)return false;
     if(!empresa)return true;
     // verifica empresa pelo colaborador
     var c=DB.colaboradores.find(function(c){return String(c.id)===String(v.colaboradorId);});
@@ -9335,11 +9371,26 @@ function calcularValorServidor(colab,mesRef){
   var vales=(DB.vales||[])
     .filter(function(v){
       return String(v.colaboradorId)==String(colab.id)
-        &&String(v.data||'').substring(0,7)===mes;
+        &&dataVale(v).substring(0,7)===mes;
     })
     .reduce(function(s,v){return s+(parseFloat(v.valor)||0);},0);
   var resultado=Math.max(0,Math.round((salario-adiant40-vales)*100)/100);
   return resultado;
+}
+// Regra dos servidores só vale para Pagamento de Salário (finalidade 1).
+// 13º, férias, rescisão etc. usam sempre o líquido real do documento.
+function valorDia30(valorDoc,colab,finalidade){
+  if(colab&&isServidor(colab)&&Number(finalidade)===1) return calcularValorServidor(colab);
+  return valorDoc;
+}
+function aplicarFinalidadeDia30(){
+  if(!_dia30Dados||!_dia30Dados.length)return;
+  var finalidade=parseInt(document.getElementById('dia30-finalidade').value)||1;
+  _dia30Dados.forEach(function(r){
+    r.finalidade=finalidade;
+    if(r._servidor&&r._colab) r.valor=valorDia30(r._valorDoc,r._colab,finalidade);
+  });
+  renderPreviewDia30(document.getElementById('dia30-empresa').value,finalidade);
 }
 // ── fim SERVIDORES ───────────────────────────────────────────────────────────
 
@@ -9371,10 +9422,8 @@ function extrairDadosDia30(paginas){
     // EXCLUI desligados e afastados — definitivo
     if(colab&&colabExcluido(colab))return;
 
-    // SERVIDORES: ignora o líquido do contracheque — usa salário cadastrado
-    if(colab&&isServidor(colab)){
-      liquido=calcularValorServidor(colab);
-    }
+    var liquidoDoc=liquido;
+    liquido=valorDia30(liquidoDoc,colab,finalidade);
 
     var pc=parseConta(colab?colab.conta:'');
     _dia30Dados.push({
@@ -9385,6 +9434,8 @@ function extrairDadosDia30(paginas){
       digito:pc.digito,
       finalidade:finalidade,
       valor:liquido,
+      _valorDoc:liquidoDoc,
+      _colab:colab,
       semBanco:!colab||!(colab.agencia||colab.conta),
       semCPF:!colab||!colab.cpf,
       _nomeCadastro:colab?colab.nome:'',
@@ -9464,7 +9515,7 @@ function renderPreviewDia30(empresa,finalidade){
     +'</tr></thead><tbody>';
 
   _dia30Dados.forEach(function(r,i){
-    var bg=r.semBanco?'#fef9c3':r._servidor?'#f0fdf4':(i%2?'#f9fafb':'#ffffff');
+    var bg=r.semBanco?'#fef9c3':(r._servidor&&Number(r.finalidade)===1)?'#f0fdf4':(i%2?'#f9fafb':'#ffffff');
     var valorCell=r.semBanco
       ?'<td style="padding:5px 8px;text-align:right;color:#92400e">sem banco</td>'
       :'<td style="padding:3px 6px;text-align:right">'
@@ -9476,7 +9527,7 @@ function renderPreviewDia30(empresa,finalidade){
         +' style="width:80px;text-align:right;border:1px solid #d1fae5;border-radius:4px;padding:3px 6px;font-size:11px;font-weight:700;color:#1a5c38;background:transparent;font-family:inherit">'
         +'</td>';
 
-    var nomeCell=r.nome+(r._servidor?' <span style="font-size:9px;background:#166534;color:#fff;border-radius:3px;padding:1px 4px;font-weight:700">SERVIDOR</span>':'');
+    var nomeCell=r.nome+(r._servidor&&Number(r.finalidade)===1?' <span style="font-size:9px;background:#166534;color:#fff;border-radius:3px;padding:1px 4px;font-weight:700">SERVIDOR</span>':'');
     html+='<tr style="background:'+bg+'">'
       +'<td style="padding:5px 8px;max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+nomeCell+'</td>'
       +'<td style="padding:5px 8px">'+(r.cpf||'⚠')+'</td>'
@@ -9791,7 +9842,7 @@ function renderAlertasDashboard(){
   colabs.filter(function(c){return c.status!=='Desligado'&&c.salario;}).forEach(function(c){
     var percAdiantAlerta=(c.percAdiant!==undefined&&c.percAdiant!=='')?parseFloat(c.percAdiant):40;
     var bruto40=parseSalario(String(c.salario||'0'))*(percAdiantAlerta/100);
-    var totalVales=(DB.vales||[]).filter(function(v){return String(v.colaboradorId)===String(c.id)&&v.data>=ini&&v.data<=fim15;}).reduce(function(s,v){return s+parseSalario(String(v.valor||'0'));},0);
+    var totalVales=(DB.vales||[]).filter(function(v){return String(v.colaboradorId)===String(c.id)&&dataVale(v)>=ini&&dataVale(v)<=fim15;}).reduce(function(s,v){return s+parseSalario(String(v.valor||'0'));},0);
     if(totalVales>bruto40) alertas.push({tipo:'warn',icon:'💰',msg:'Vales excedem adiantamento em <b>'+mascaraSalario(totalVales-bruto40,false,c.id)+'</b>',nome:c.nome,colabId:c.id,page:'pagamentos'});
   });
 
@@ -10300,11 +10351,7 @@ function carregarXLSDia30(input){
           // EXCLUI desligados e afastados — definitivo
           if(colab&&colabExcluido(colab))return null;
 
-          // SERVIDORES: ignora o líquido do contracheque — usa salário cadastrado
-          var valorFinal=r.valor;
-          if(colab&&isServidor(colab)){
-            valorFinal=calcularValorServidor(colab);
-          }
+          var valorFinal=valorDia30(r.valor,colab,finalidade);
 
           var pc=parseConta(colab?colab.conta:'');
           return{
@@ -10315,6 +10362,8 @@ function carregarXLSDia30(input){
             digito:pc.digito,
             finalidade:finalidade,
             valor:valorFinal,
+            _valorDoc:r.valor,
+            _colab:colab,
             semBanco:!colab||!(colab.agencia||colab.conta),
             semCPF:!colab||!colab.cpf,
             _nomeCadastro:colab?colab.nome:'',
